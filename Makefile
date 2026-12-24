@@ -1,38 +1,18 @@
+.PHONY: up airflow down shop load test lint
 export PYTHONPATH := .
+PY ?= .venv/bin/python
 
-.PHONY: up down schema seed load load-full cdc api bench test lint
-
-up:
-	docker compose up -d
-	@echo "Waiting for postgres..."
-	@sleep 3
-
-down:
-	docker compose down
-
-schema:
-	python scripts/apply_schema.py
-
-seed:
-	python scripts/seed_source.py
-
-load:
-	python scripts/run_load.py
-
-load-full:
-	python scripts/run_load.py --full-refresh
-
-cdc:
-	python scripts/seed_source.py --cdc-batch
-
-api:
-	uvicorn metrics_service.main:app --reload --host 0.0.0.0 --port 8000
-
-bench:
-	python scripts/bench.py --base-url http://127.0.0.1:8000 --n 200
-
+up: ## both databases and the API
+	docker compose up -d --build --wait
+airflow: ## the same plus Airflow on http://localhost:8080
+	docker compose --profile airflow up -d --build
+down: ## stop everything and delete its data
+	docker compose --profile airflow down -v
+shop: ## write real orders into the shop, five a second
+	$(PY) scripts/shop.py --per-second 5
+load: ## bring the warehouse up to date by hand
+	$(PY) scripts/run_load.py
 test:
-	pytest --cov=metrics_service --cov-report=term-missing
-
+	$(PY) -m pytest --cov=metrics_service
 lint:
-	ruff check . && ruff format --check . && mypy metrics_service
+	$(PY) -m ruff check . && $(PY) -m ruff format --check . && $(PY) -m mypy metrics_service

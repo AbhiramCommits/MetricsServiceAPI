@@ -1,0 +1,173 @@
+{
+  "seconds_per_test": 10,
+  "tests": [
+    {
+      "endpoint": "daily revenue",
+      "cache": "off",
+      "clients": 1,
+      "requests": 235,
+      "not_200": 0,
+      "errors": {},
+      "per_second": 23.5,
+      "p50_ms": 42.22,
+      "p95_ms": 45.15,
+      "p99_ms": 48.27
+    },
+    {
+      "endpoint": "daily revenue",
+      "cache": "off",
+      "clients": 32,
+      "requests": 5824,
+      "not_200": 0,
+      "errors": {},
+      "per_second": 582.4,
+      "p50_ms": 53.72,
+      "p95_ms": 66.33,
+      "p99_ms": 71.49
+    },
+    {
+      "endpoint": "revenue by region",
+      "cache": "off",
+      "clients": 1,
+      "requests": 108,
+      "not_200": 0,
+      "errors": {},
+      "per_second": 10.8,
+      "p50_ms": 91.7,
+      "p95_ms": 99.28,
+      "p99_ms": 106.12
+    },
+    {
+      "endpoint": "revenue by region",
+      "cache": "off",
+      "clients": 32,
+      "requests": 3136,
+      "not_200": 0,
+      "errors": {},
+      "per_second": 313.6,
+      "p50_ms": 100.24,
+      "p95_ms": 113.19,
+      "p99_ms": 138.11
+    },
+    {
+      "endpoint": "cohorts",
+      "cache": "off",
+      "clients": 1,
+      "requests": 14,
+      "not_200": 0,
+      "errors": {},
+      "per_second": 1.4,
+      "p50_ms": 680.38,
+      "p95_ms": 784.51,
+      "p99_ms": 784.51
+    },
+    {
+      "endpoint": "cohorts",
+      "cache": "off",
+      "clients": 32,
+      "requests": 480,
+      "not_200": 0,
+      "errors": {},
+      "per_second": 48.0,
+      "p50_ms": 690.83,
+      "p95_ms": 729.17,
+      "p99_ms": 729.23
+    },
+    {
+      "endpoint": "top customers",
+      "cache": "off",
+      "clients": 1,
+      "requests": 11,
+      "not_200": 0,
+      "errors": {},
+      "per_second": 1.1,
+      "p50_ms": 823.82,
+      "p95_ms": 986.82,
+      "p99_ms": 986.82
+    },
+    {
+      "endpoint": "top customers",
+      "cache": "off",
+      "clients": 32,
+      "requests": 384,
+      "not_200": 0,
+      "errors": {},
+      "per_second": 38.4,
+      "p50_ms": 818.48,
+      "p95_ms": 852.43,
+      "p99_ms": 852.63
+    },
+    {
+      "endpoint": "daily revenue, random dates",
+      "cache": "off",
+      "clients": 8,
+      "requests": 379,
+      "not_200": 0,
+      "errors": {},
+      "per_second": 37.9,
+      "p50_ms": 168.07,
+      "p95_ms": 377.94,
+      "p99_ms": 526.77
+    },
+    {
+      "endpoint": "daily revenue, random dates",
+      "cache": "off",
+      "clients": 32,
+      "requests": 379,
+      "not_200": 0,
+      "errors": {},
+      "per_second": 37.9,
+      "p50_ms": 752.24,
+      "p95_ms": 1174.72,
+      "p99_ms": 1395.92
+    },
+    {
+      "endpoint": "daily revenue",
+      "cache": "60 s",
+      "clients": 32,
+      "requests": 25216,
+      "not_200": 0,
+      "errors": {},
+      "per_second": 2521.6,
+      "p50_ms": 11.6,
+      "p95_ms": 24.28,
+      "p99_ms": 26.02
+    },
+    {
+      "endpoint": "revenue by region",
+      "cache": "60 s",
+      "clients": 32,
+      "requests": 34064,
+      "not_200": 0,
+      "errors": {},
+      "per_second": 3406.4,
+      "p50_ms": 8.45,
+      "p95_ms": 20.95,
+      "p99_ms": 22.85
+    },
+    {
+      "endpoint": "cohorts",
+      "cache": "60 s",
+      "clients": 32,
+      "requests": 12896,
+      "not_200": 0,
+      "errors": {},
+      "per_second": 1289.6,
+      "p50_ms": 19.28,
+      "p95_ms": 33.6,
+      "p99_ms": 36.26
+    },
+    {
+      "endpoint": "top customers",
+      "cache": "60 s",
+      "clients": 32,
+      "requests": 33600,
+      "not_200": 0,
+      "errors": {},
+      "per_second": 3360.0,
+      "p50_ms": 7.87,
+      "p95_ms": 20.59,
+      "p99_ms": 21.85
+    }
+  ]
+}

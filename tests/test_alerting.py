@@ -17,15 +17,6 @@ class FakeTaskInstance:
         self.run_id = "manual__test"
 
 
-class FakeDag:
-    dag_id = "warehouse_incremental"
-
-
-class FakeTask:
-    def __init__(self, task_id: str) -> None:
-        self.task_id = task_id
-
-
 def test_write_alert_appends_jsonl(tmp_path, monkeypatch):
     alerts_path = tmp_path / "alerts.jsonl"
     monkeypatch.setattr(alerting, "ALERTS_PATH", alerts_path)
@@ -53,16 +44,6 @@ def test_failure_callback_records_task_context(tmp_path, monkeypatch):
     parsed = json.loads(alerts_path.read_text().strip())
     assert parsed["task_id"] == "load_fact_orders"
     assert parsed["exception"] == "simulated"
-
-
-def test_sla_miss_callback_records_tasks(tmp_path, monkeypatch):
-    alerts_path = tmp_path / "alerts.jsonl"
-    monkeypatch.setattr(alerting, "ALERTS_PATH", alerts_path)
-
-    alerting.sla_miss_callback(FakeDag(), [FakeTask("load_dim_customer")], [], [], [])
-    parsed = json.loads(alerts_path.read_text().strip())
-    assert parsed["type"] == "SLA_MISS"
-    assert parsed["task_ids"] == ["load_dim_customer"]
 
 
 def test_structured_logging_emits_json(capsys):

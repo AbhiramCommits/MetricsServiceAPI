@@ -9,6 +9,7 @@ again and the stored position tells us to skip it.
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -20,7 +21,6 @@ from metrics_service.config import settings
 
 logger = logging.getLogger("metrics_service.etl")
 
-SLOT = "warehouse"
 CAPTURE_LOCK = 7_000
 COLUMNS = {
     "customers": ("customer_id", "region", "segment"),
@@ -42,6 +42,12 @@ class Batch:
     orders: list[tuple] = field(default_factory=list)
     transactions: int = 0
     end: str | None = None
+
+
+def slot_name() -> str:
+    """Slot names belong to the whole server, so ours includes the database."""
+    database = settings.SOURCE_DATABASE_URL.rsplit("/", 1)[-1].split("?")[0]
+    return "warehouse_" + re.sub(r"[^a-z0-9_]", "_", database.lower())
 
 
 def lsn_to_int(lsn: str) -> int:
@@ -109,14 +115,15 @@ async def capture(max_changes: int = 10_000) -> dict:
     try:
         await warehouse.execute("SELECT pg_advisory_lock($1)", CAPTURE_LOCK)
         position = await warehouse.fetchval(
-            "SELECT lsn::text FROM staging.cdc_position WHERE slot_name = $1", SLOT
+            "SELECT lsn::text FROM staging.cdc_position WHERE slot_name = $1",
+            slot_name(),
         )
         if position is None:
             raise NoSnapshot("Nothing copied yet: take a snapshot first")
         kept_from = await source.fetchval(
             "SELECT confirmed_flush_lsn::text FROM pg_replication_slots"
             " WHERE slot_name = $1",
-            SLOT,
+            slot_name(),
         )
         if kept_from is None or lsn_to_int(kept_from) > lsn_to_int(position):
             raise RuntimeError(
@@ -131,7 +138,7 @@ async def capture(max_changes: int = 10_000) -> dict:
                     'format-version', '2', 'include-lsn', 'true', 'include-timestamp', 'true',
                     'add-tables', 'public.customers,public.orders')
                 """,
-                SLOT,
+                slot_name(),
                 target,
                 max_changes,
             )
@@ -160,7 +167,7 @@ async def capture(max_changes: int = 10_000) -> dict:
 async def confirm(source: asyncpg.Connection, lsn: str) -> None:
     """Lets the source delete its log up to here."""
     await source.execute(
-        "SELECT pg_replication_slot_advance($1, $2::text::pg_lsn)", SLOT, lsn
+        "SELECT pg_replication_slot_advance($1, $2::text::pg_lsn)", slot_name(), lsn
     )
 
 
@@ -183,7 +190,7 @@ async def _save_position(warehouse: asyncpg.Connection, lsn: str) -> None:
         INSERT INTO staging.cdc_position (slot_name, lsn) VALUES ($1, $2::text::pg_lsn)
         ON CONFLICT (slot_name) DO UPDATE SET lsn = EXCLUDED.lsn, updated_at = now()
         """,
-        SLOT,
+        slot_name(),
         lsn,
     )
 
@@ -201,10 +208,10 @@ async def snapshot() -> dict:
         await source.execute(
             "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots"
             " WHERE slot_name = $1",
-            SLOT,
+            slot_name(),
         )
         with replication.cursor() as cursor:
-            cursor.create_replication_slot(SLOT, output_plugin="wal2json")
+            cursor.create_replication_slot(slot_name(), output_plugin="wal2json")
             _, start, exported, _ = cursor.fetchone()
         async with warehouse.transaction():
             await warehouse.execute(

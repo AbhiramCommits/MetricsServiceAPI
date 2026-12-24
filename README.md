@@ -69,7 +69,9 @@ Raw files: [results](results). To repeat: `scripts/measure.py`, then `scripts/lo
 - Checked: 20 random sequences of inserts, updates and deletes, cut into random batches, with a
   crash after a quarter of the reads. The warehouse always matches the reference.
 - Checked: Airflow ran the DAG by hand and on its schedule while orders came in, and CI
-  runs it again on every pull request. A task that keeps failing writes an alert.
+  runs it again on every pull request. One scheduled run failed for real, because a test on the same
+  server had removed the pipeline's place in the log. The task retried three times, then wrote an alert.
+  The names are now separate for each database.
 - Not checked: table changes in the shop, more than one API process, or days of running.
 
 ## How to run

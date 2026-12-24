@@ -126,6 +126,17 @@ async def test_discarded_log_stops_the_capture(loaded, source, warehouse):
         await capture()
 
 
+async def test_two_databases_on_one_server(loaded, source, monkeypatch):
+    """A snapshot for one shop must leave the other's place in the log alone."""
+    slots = "SELECT count(*) FROM pg_replication_slots WHERE slot_name = $1"
+    ours = capture_module.slot_name()
+    monkeypatch.setattr(
+        capture_module.settings, "SOURCE_DATABASE_URL", "postgresql://server/other"
+    )
+    assert capture_module.slot_name() != ours
+    assert await source.fetchval(slots, ours) == 1
+
+
 async def test_failed_load_changes_nothing(loaded, source, warehouse, monkeypatch):
     async def broken(*args):
         raise RuntimeError("stopped here")

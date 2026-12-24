@@ -1,15 +1,24 @@
+"""Creates the tables in the warehouse and in the shop's database."""
+
 import asyncio
+
 import asyncpg
+
 from metrics_service.config import settings
+from metrics_service.sql import read_sql
 
 
-async def main():
-    conn_str = settings.DATABASE_URL.replace("postgresql+asyncpg://", "postgresql://")
-    conn = await asyncpg.connect(conn_str)
-    sql = open("metrics_service/sql/schema.sql").read()
-    await conn.execute(sql)
-    await conn.close()
-    print("Schema applied successfully.")
+async def apply(url: str, sql_file: str) -> None:
+    conn = await asyncpg.connect(url.replace("postgresql+asyncpg://", "postgresql://"))
+    try:
+        await conn.execute(read_sql(sql_file))
+    finally:
+        await conn.close()
+
+
+async def main() -> None:
+    await apply(settings.SOURCE_DATABASE_URL, "source.sql")
+    await apply(settings.DATABASE_URL, "schema.sql")
 
 
 if __name__ == "__main__":

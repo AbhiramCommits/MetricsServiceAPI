@@ -1,0 +1,28 @@
+{
+  "history": {
+    "snapshot": {
+      "customers": 3004,
+      "orders": 11219
+    },
+    "orders_while_running": 33657,
+    "changes_captured": 38766,
+    "shop_seconds": 36.0,
+    "loads": 665,
+    "load_seconds_median": 0.052,
+    "load_seconds_max": 0.084,
+    "customers": 5942,
+    "customer_versions": 8113,
+    "orders": 44876,
+    "differences": 0,
+    "examples": []
+  },
+  "volume": {
+    "copies": 25,
+    "changes": 1348675,
+    "capture_changes_per_second": 65831,
+    "load_changes_per_second": 76406,
+    "orders": 1121900,
+    "customer_versions": 226775,
+    "totals_match": true
+  }
+}

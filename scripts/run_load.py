@@ -1,40 +1,43 @@
+"""Brings the warehouse up to date with the source database."""
+
 import argparse
 import asyncio
+import json
 import time
+
 from metrics_service.db import AsyncSessionLocal
-from metrics_service.etl.loader import load_dim_customer, load_fact_orders, run_all
+from metrics_service.etl.capture import NoSnapshot, capture, snapshot
+from metrics_service.etl.loader import load_dim_customer, load_fact_orders
+
+STEPS = ("capture", "dim_customer", "fact_orders")
 
 
-async def main(table: str, full_refresh: bool):
-    start = time.time()
-    async with AsyncSessionLocal() as session:
-        if full_refresh:
-            print("Performing full refresh (resetting watermarks)...")
-            await session.execute(text("DELETE FROM warehouse.etl_watermark;"))
-            await session.commit()
-
-        if table == "dim_customer":
-            res = await load_dim_customer(session)
-            print(f"Loaded dim_customer: {res}")
-        elif table == "fact_orders":
-            res = await load_fact_orders(session)
-            print(f"Loaded fact_orders: {res}")
+async def run(step: str, take_snapshot: bool) -> dict:
+    result: dict = {}
+    if take_snapshot:
+        result["snapshot"] = await snapshot()
+    for name in STEPS if step == "all" else (step,):
+        started = time.perf_counter()
+        if name == "capture":
+            try:
+                counts = await capture()
+            except NoSnapshot:
+                counts = {"snapshot": await snapshot()}
         else:
-            res = await run_all(session)
-            print(f"Loaded all: {res}")
-
-    duration = time.time() - start
-    print(f"ETL completed in {duration:.4f} seconds.")
+            load = load_dim_customer if name == "dim_customer" else load_fact_orders
+            async with AsyncSessionLocal() as session:
+                counts = await load(session)
+        result[name] = {**counts, "seconds": round(time.perf_counter() - started, 3)}
+    return result
 
 
 if __name__ == "__main__":
-    from sqlalchemy import text
-
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--step", choices=[*STEPS, "all"], default="all")
     parser.add_argument(
-        "--table", choices=["dim_customer", "fact_orders", "all"], default="all"
+        "--snapshot",
+        action="store_true",
+        help="empty the warehouse and copy the source from scratch first",
     )
-    parser.add_argument("--full-refresh", action="store_true")
     args = parser.parse_args()
-
-    asyncio.run(main(args.table, args.full_refresh))
+    print(json.dumps(asyncio.run(run(args.step, args.snapshot)), default=str, indent=2))

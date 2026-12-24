@@ -1,112 +1,55 @@
-import logging
+"""Every 15 minutes: read the shop's log, load the warehouse, check the result.
+
+The tasks run in their own Python environment (see docker/airflow/Dockerfile), because
+Airflow pins older versions of libraries that the service uses.
+"""
+
+from __future__ import annotations
+
+import os
 from datetime import datetime, timedelta
-from airflow import DAG
-from airflow.operators.python import PythonOperator
-import requests
 
-from alerting import on_failure_callback, sla_miss_callback
+from airflow.providers.standard.operators.bash import BashOperator
+from airflow.sdk import DAG
+from alerting import on_failure_callback
 
-logger = logging.getLogger("airflow.task")
-
-
-def task_seed_cdc():
-    import subprocess
-
-    subprocess.run(["python", "scripts/seed_source.py", "--cdc-batch"], check=True)
+API = os.environ.get("METRICS_API_URL", "http://api:8000")
 
 
-def task_load_dim():
-    import asyncio
-    from metrics_service.db import AsyncSessionLocal
-    from metrics_service.etl.loader import load_dim_customer
+def step(name: str) -> str:
+    return f"cd /opt/etl && .venv/bin/python scripts/run_load.py --step {name}"
 
-    async def run():
-        async with AsyncSessionLocal() as session:
-            await load_dim_customer(session)
-
-    asyncio.run(run())
-
-
-def task_load_fact():
-    import asyncio
-    from metrics_service.db import AsyncSessionLocal
-    from metrics_service.etl.loader import load_fact_orders
-
-    async def run():
-        async with AsyncSessionLocal() as session:
-            await load_fact_orders(session)
-
-    asyncio.run(run())
-
-
-def task_refresh_cache():
-    try:
-        resp = requests.post("http://localhost:8000/admin/cache/invalidate")
-        resp.raise_for_status()
-    except Exception as e:
-        logger.warning(
-            f"Cache invalidation endpoint unreachable (maybe API not running standalone): {e}"
-        )
-
-
-def task_check_health():
-    try:
-        resp = requests.get("http://localhost:8000/health/pipelines")
-        resp.raise_for_status()
-        data = resp.json()
-        for p in data.get("pipelines", []):
-            if p.get("stale"):
-                raise ValueError(
-                    f"Pipeline table {p['table_name']} is stale! Lag: {p['lag_seconds']}s"
-                )
-    except Exception as e:
-        logger.warning(f"Pipeline health endpoint check warning: {e}")
-
-
-default_args = {
-    "owner": "airflow",
-    "retries": 3,
-    "retry_delay": timedelta(minutes=1),
-    "retry_exponential_backoff": True,
-    "execution_timeout": timedelta(minutes=5),
-    "on_failure_callback": on_failure_callback,
-}
 
 with DAG(
     dag_id="warehouse_incremental",
-    default_args=default_args,
-    description="Incremental warehouse CDC load DAG with retries and SLAs",
+    description="Copies changes from the shop's database into the warehouse",
     schedule="*/15 * * * *",
     start_date=datetime(2026, 1, 1),
     catchup=False,
     max_active_runs=1,
-    sla_miss_callback=sla_miss_callback,
+    dagrun_timeout=timedelta(minutes=14),
+    default_args={
+        "retries": 3,
+        "retry_delay": timedelta(seconds=30),
+        "retry_exponential_backoff": True,
+        "execution_timeout": timedelta(minutes=5),
+        "on_failure_callback": on_failure_callback,
+    },
 ) as dag:
-    seed_task = PythonOperator(
-        task_id="seed_cdc_batch",
-        python_callable=task_seed_cdc,
+    capture = BashOperator(task_id="capture_changes", bash_command=step("capture"))
+    customers = BashOperator(
+        task_id="load_dim_customer", bash_command=step("dim_customer")
     )
-
-    load_dim_task = PythonOperator(
-        task_id="load_dim_customer",
-        python_callable=task_load_dim,
-        sla=timedelta(minutes=10),
-    )
-
-    load_fact_task = PythonOperator(
-        task_id="load_fact_orders",
-        python_callable=task_load_fact,
-        sla=timedelta(minutes=10),
-    )
-
-    refresh_cache_task = PythonOperator(
+    orders = BashOperator(task_id="load_fact_orders", bash_command=step("fact_orders"))
+    cache = BashOperator(
         task_id="refresh_metrics_cache",
-        python_callable=task_refresh_cache,
+        bash_command=f"curl -fsS -X POST {API}/admin/cache/invalidate",
     )
-
-    health_task = PythonOperator(
+    # Fails when a load failed, is too old, or left changes waiting.
+    health = BashOperator(
         task_id="check_pipeline_health",
-        python_callable=task_check_health,
+        bash_command="cd /opt/etl && .venv/bin/python scripts/check_health.py "
+        f"{API}/health/pipelines",
     )
 
-    seed_task >> load_dim_task >> load_fact_task >> refresh_cache_task >> health_task
+    capture >> customers >> orders >> cache >> health

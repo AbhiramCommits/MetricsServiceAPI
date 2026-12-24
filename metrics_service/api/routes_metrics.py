@@ -1,14 +1,13 @@
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import text
-from typing import List, Optional
 from datetime import date
-from pydantic import BaseModel, Field
 
-from metrics_service.db import get_session
+from fastapi import APIRouter, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import text
+
 from metrics_service.cache import TTLCache
 from metrics_service.config import settings
-import pathlib
+from metrics_service.db import AsyncSessionLocal
+from metrics_service.sql import read_sql
 
 router = APIRouter(prefix="/metrics", tags=["metrics"])
 cache = TTLCache(ttl_seconds=settings.CACHE_TTL_SECONDS)
@@ -24,8 +23,8 @@ class DailyRevenueResponse(BaseModel):
     total_revenue_cents: int = Field(
         description="Source SQL: revenue_daily.sql, column: total_revenue_cents"
     )
-    moving_avg_revenue_7d: Optional[float] = Field(
-        description="Source SQL: revenue_daily.sql, column: moving_avg_revenue_7d (7-day window AVG)"
+    moving_avg_revenue_7d: float = Field(
+        description="Source SQL: revenue_daily.sql, column: moving_avg_revenue_7d (net revenue of the last 7 calendar days, per day)"
     )
 
 
@@ -76,79 +75,49 @@ class TopCustomerResponse(BaseModel):
         description="Source SQL: top_customers.sql, column: order_count"
     )
     rank_in_segment: int = Field(
-        description="Source SQL: top_customers.sql, column: rank_in_segment (ROW_NUMBER window function)"
+        description="Source SQL: top_customers.sql, column: rank_in_segment"
     )
 
 
-@router.get("/revenue/daily", response_model=List[DailyRevenueResponse])
+async def _rows(key: str, sql_file: str, params: dict | None = None) -> list[dict]:
+    async def query() -> list[dict]:
+        # A session of its own, so cached answers need no database connection.
+        async with AsyncSessionLocal() as session:
+            result = await session.execute(text(read_sql(sql_file)), params or {})
+            return [dict(row) for row in result.mappings()]
+
+    return await cache.get_or_run(key, query)
+
+
+@router.get("/revenue/daily", response_model=list[DailyRevenueResponse])
 async def get_daily_revenue(
-    start_date: Optional[date] = Query(
+    start_date: date | None = Query(
         None, description="Inclusive lower bound on order_date"
     ),
-    end_date: Optional[date] = Query(
+    end_date: date | None = Query(
         None, description="Inclusive upper bound on order_date"
     ),
     limit: int = Query(100, ge=1, le=1000),
-    session: AsyncSession = Depends(get_session),
 ):
-    cache_key = f"revenue:daily:{start_date}:{end_date}:{limit}"
-    cached = cache.get(cache_key)
-    if cached is not None:
-        return cached
-
-    sql = pathlib.Path("metrics_service/sql/metrics/revenue_daily.sql").read_text()
-    result = await session.execute(
-        text(sql),
+    return await _rows(
+        f"revenue:daily:{start_date}:{end_date}:{limit}",
+        "metrics/revenue_daily.sql",
         {"start_date": start_date, "end_date": end_date, "limit": limit},
     )
-    rows = [dict(row._mapping) for row in result.fetchall()]
-
-    cache.set(cache_key, rows)
-    return rows
 
 
-@router.get("/revenue/by-region", response_model=List[RegionalRevenueResponse])
-async def get_revenue_by_region(session: AsyncSession = Depends(get_session)):
-    cache_key = "revenue:by_region"
-    cached = cache.get(cache_key)
-    if cached is not None:
-        return cached
-
-    sql = pathlib.Path("metrics_service/sql/metrics/revenue_by_region.sql").read_text()
-    result = await session.execute(text(sql))
-    rows = [dict(row._mapping) for row in result.fetchall()]
-
-    cache.set(cache_key, rows)
-    return rows
+@router.get("/revenue/by-region", response_model=list[RegionalRevenueResponse])
+async def get_revenue_by_region():
+    return await _rows("revenue:by_region", "metrics/revenue_by_region.sql")
 
 
-@router.get("/cohorts", response_model=List[CohortResponse])
-async def get_cohorts(session: AsyncSession = Depends(get_session)):
-    cache_key = "cohorts"
-    cached = cache.get(cache_key)
-    if cached is not None:
-        return cached
-
-    sql = pathlib.Path("metrics_service/sql/metrics/customer_cohorts.sql").read_text()
-    result = await session.execute(text(sql))
-    rows = [dict(row._mapping) for row in result.fetchall()]
-
-    cache.set(cache_key, rows)
-    return rows
+@router.get("/cohorts", response_model=list[CohortResponse])
+async def get_cohorts():
+    return await _rows("cohorts", "metrics/customer_cohorts.sql")
 
 
-@router.get("/top-customers", response_model=List[TopCustomerResponse])
-async def get_top_customers(
-    top_n: int = Query(5, ge=1, le=100), session: AsyncSession = Depends(get_session)
-):
-    cache_key = f"top_customers:{top_n}"
-    cached = cache.get(cache_key)
-    if cached is not None:
-        return cached
-
-    sql = pathlib.Path("metrics_service/sql/metrics/top_customers.sql").read_text()
-    result = await session.execute(text(sql), {"top_n": top_n})
-    rows = [dict(row._mapping) for row in result.fetchall()]
-
-    cache.set(cache_key, rows)
-    return rows
+@router.get("/top-customers", response_model=list[TopCustomerResponse])
+async def get_top_customers(top_n: int = Query(5, ge=1, le=100)):
+    return await _rows(
+        f"top_customers:{top_n}", "metrics/top_customers.sql", {"top_n": top_n}
+    )

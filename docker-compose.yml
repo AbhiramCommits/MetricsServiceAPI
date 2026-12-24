@@ -1,23 +1,66 @@
-version: '3.8'
-
+# The shop's database, the warehouse and the API. Airflow: --profile airflow.
 services:
-  postgres:
-    image: postgres:15
-    container_name: metrics_postgres
-    environment:
-      POSTGRES_DB: warehouse
+  source:
+    build: docker/source
+    command: postgres -c wal_level=logical -c output_plugin_libraries=wal2json
+    environment: &postgres
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-    ports:
-      - "5432:5432"
+      POSTGRES_PASSWORD: postgres # local only: the ports below are not open to the network
+      POSTGRES_DB: shop
+    ports: ["127.0.0.1:${SOURCE_PORT:-5434}:5432"]
+    volumes: [source_data:/var/lib/postgresql/data]
+    healthcheck: &ready
+      test: [CMD-SHELL, pg_isready -h 127.0.0.1 -U postgres]
+      interval: 2s
+      retries: 30
+
+  warehouse:
+    image: postgres:16
+    environment:
+      <<: *postgres
+      POSTGRES_DB: warehouse
+    ports: ["127.0.0.1:${WAREHOUSE_PORT:-5435}:5432"]
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - warehouse_data:/var/lib/postgresql/data
+      - ./docker/warehouse:/docker-entrypoint-initdb.d:ro
+    healthcheck: *ready
+
+  schema:
+    build: .
+    command: python scripts/apply_schema.py
+    environment: &urls
+      SOURCE_DATABASE_URL: postgresql://postgres:postgres@source:5432/shop
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@warehouse:5432/warehouse
+    depends_on:
+      source: {condition: service_healthy}
+      warehouse: {condition: service_healthy}
+
+  api:
+    build: .
+    environment: *urls
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
+    depends_on:
+      schema: {condition: service_completed_successfully}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d warehouse"]
+      test: [CMD, python, -c, "import urllib.request as r; r.urlopen('http://127.0.0.1:8000/health')"]
       interval: 5s
-      timeout: 5s
-      retries: 5
+      retries: 20
+
+  # Everything in one container. Without a login, so only for this machine.
+  airflow:
+    profiles: [airflow]
+    build: {context: ., dockerfile: docker/airflow/Dockerfile}
+    command: standalone
+    environment:
+      <<: *urls
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://postgres:postgres@warehouse:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
+    ports: ["127.0.0.1:${AIRFLOW_PORT:-8080}:8080"]
+    depends_on:
+      api: {condition: service_healthy}
 
 volumes:
-  postgres_data:
-    driver: local
+  source_data:
+  warehouse_data:

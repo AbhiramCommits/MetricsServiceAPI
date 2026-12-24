@@ -23,7 +23,7 @@ async def track_run(session: AsyncSession, table_name: str):
         extra={
             "run_id": run_id,
             "table_name": table_name,
-            "watermark_before": str(watermark_before),
+            "watermark_before": watermark_before,
         },
     )
 

@@ -1,107 +1,102 @@
-"""Shared pytest fixtures.
-
-Applies the warehouse schema, seeds a small deterministic dataset into the
-staging tables, and runs a full load so the warehouse is populated before any
-test runs. A single session-scoped event loop is used (configured in
-pytest.ini) so the module-level async engine pool stays bound to one loop.
+"""Tests run against two real databases, `shop_test` and `warehouse_test`, next to the
+ones from docker compose. A single event loop keeps the engine's pool usable throughout.
 """
 
 from __future__ import annotations
 
-import pathlib
-from datetime import date, datetime, timezone
+import os
+from datetime import date
 
 import asyncpg
 import pytest_asyncio
-from sqlalchemy import text
 
-from metrics_service.config import settings
-from metrics_service.db import AsyncSessionLocal
-from metrics_service.etl.loader import run_all
+for variable, default in (
+    ("SOURCE_DATABASE_URL", "postgresql://postgres:postgres@localhost:5434/shop"),
+    (
+        "DATABASE_URL",
+        "postgresql+asyncpg://postgres:postgres@localhost:5435/warehouse",
+    ),
+):
+    # Never the databases in use: the tests empty theirs.
+    os.environ[variable] = os.environ.get(variable, default) + "_test"
 
-BASE_TS = datetime(2024, 1, 1, tzinfo=timezone.utc)
+from metrics_service.config import settings  # noqa: E402
+from metrics_service.db import AsyncSessionLocal  # noqa: E402
+from metrics_service.etl.capture import SLOT, snapshot  # noqa: E402
+from metrics_service.etl.loader import run_all  # noqa: E402
+from scripts.apply_schema import main as apply_schemas  # noqa: E402
 
 CUSTOMERS = [
-    ("CUST_1", "North", "Enterprise", BASE_TS, "I"),
-    ("CUST_2", "South", "SMB", BASE_TS, "I"),
-    ("CUST_3", "East", "Consumer", BASE_TS, "I"),
+    ("CUST_1", "North", "Enterprise"),
+    ("CUST_2", "South", "SMB"),
+    ("CUST_3", "East", "Consumer"),
 ]
 
 ORDERS = [
-    ("ORD_1", "CUST_1", date(2024, 1, 1), 10000, "completed", BASE_TS, "I"),
-    ("ORD_2", "CUST_1", date(2024, 1, 2), 20000, "completed", BASE_TS, "I"),
-    ("ORD_3", "CUST_2", date(2024, 1, 1), 5000, "pending", BASE_TS, "I"),
-    ("ORD_4", "CUST_2", date(2024, 1, 9), 15000, "completed", BASE_TS, "I"),
-    ("ORD_5", "CUST_3", date(2024, 1, 1), 7000, "completed", BASE_TS, "I"),
-    ("ORD_6", "CUST_3", date(2024, 1, 2), 3000, "completed", BASE_TS, "I"),
-    ("ORD_7", "CUST_1", date(2024, 1, 15), 25000, "completed", BASE_TS, "I"),
+    ("ORD_1", "CUST_1", date(2024, 1, 1), 10000, "completed"),
+    ("ORD_2", "CUST_1", date(2024, 1, 2), 20000, "completed"),
+    ("ORD_3", "CUST_2", date(2024, 1, 1), 5000, "pending"),
+    ("ORD_4", "CUST_2", date(2024, 1, 9), 15000, "completed"),
+    ("ORD_5", "CUST_3", date(2024, 1, 1), 7000, "completed"),
+    ("ORD_6", "CUST_3", date(2024, 1, 2), 3000, "completed"),
+    ("ORD_7", "CUST_1", date(2024, 1, 15), 25000, "completed"),
 ]
 
 
-async def _apply_schema() -> None:
-    dsn = settings.DATABASE_URL.replace("postgresql+asyncpg://", "postgresql://")
-    conn = await asyncpg.connect(dsn)
+def plain(url: str) -> str:
+    return url.replace("postgresql+asyncpg://", "postgresql://")
+
+
+async def recreate(url: str) -> None:
+    server, name = plain(url).rsplit("/", 1)
+    conn = await asyncpg.connect(f"{server}/postgres")
     try:
-        schema_sql = pathlib.Path("metrics_service/sql/schema.sql").read_text()
-        await conn.execute(schema_sql)
+        await conn.execute(
+            "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots"
+            " WHERE database = $1",
+            name,
+        )
+        await conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        await conn.execute(f'CREATE DATABASE "{name}"')
     finally:
         await conn.close()
 
 
 @pytest_asyncio.fixture(scope="session", autouse=True)
-async def prepared_warehouse():
-    await _apply_schema()
-
-    async with AsyncSessionLocal() as session:
-        await session.execute(
-            text(
-                "TRUNCATE staging.stg_customers, staging.stg_orders, "
-                "warehouse.fact_orders, warehouse.dim_customer, "
-                "warehouse.etl_watermark, warehouse.etl_run_history "
-                "RESTART IDENTITY CASCADE;"
-            )
-        )
-        await session.execute(
-            text(
-                "INSERT INTO staging.stg_customers "
-                "(customer_id, region, segment, source_updated_at, op_type) "
-                "VALUES (:customer_id, :region, :segment, :source_updated_at, :op_type)"
-            ),
-            [
-                {
-                    "customer_id": c[0],
-                    "region": c[1],
-                    "segment": c[2],
-                    "source_updated_at": c[3],
-                    "op_type": c[4],
-                }
-                for c in CUSTOMERS
-            ],
-        )
-        await session.execute(
-            text(
-                "INSERT INTO staging.stg_orders "
-                "(order_id, customer_id, order_date, amount_cents, status, "
-                "source_updated_at, op_type) "
-                "VALUES (:order_id, :customer_id, :order_date, :amount_cents, "
-                ":status, :source_updated_at, :op_type)"
-            ),
-            [
-                {
-                    "order_id": o[0],
-                    "customer_id": o[1],
-                    "order_date": o[2],
-                    "amount_cents": o[3],
-                    "status": o[4],
-                    "source_updated_at": o[5],
-                    "op_type": o[6],
-                }
-                for o in ORDERS
-            ],
-        )
-        await session.commit()
-
-        # Full initial load so downstream API/SQL tests see warehouse data.
-        await run_all(session)
-
+async def databases():
+    await recreate(settings.SOURCE_DATABASE_URL)
+    await recreate(settings.DATABASE_URL)
+    await apply_schemas()
     yield
+    conn = await asyncpg.connect(plain(settings.SOURCE_DATABASE_URL))
+    await conn.execute(
+        "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots"
+        " WHERE slot_name = $1",
+        SLOT,
+    )
+    await conn.close()
+
+
+@pytest_asyncio.fixture
+async def source():
+    conn = await asyncpg.connect(plain(settings.SOURCE_DATABASE_URL))
+    yield conn
+    await conn.close()
+
+
+@pytest_asyncio.fixture
+async def warehouse():
+    conn = await asyncpg.connect(plain(settings.DATABASE_URL))
+    yield conn
+    await conn.close()
+
+
+@pytest_asyncio.fixture
+async def loaded(source, warehouse):
+    """The small dataset above, copied with a snapshot and loaded."""
+    await source.execute("TRUNCATE customers, orders")
+    await source.executemany("INSERT INTO customers VALUES ($1, $2, $3)", CUSTOMERS)
+    await source.executemany("INSERT INTO orders VALUES ($1, $2, $3, $4, $5)", ORDERS)
+    await snapshot()
+    async with AsyncSessionLocal() as session:
+        await run_all(session)

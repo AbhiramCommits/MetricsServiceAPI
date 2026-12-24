@@ -1,52 +1,75 @@
+import asyncio
 import time
-from typing import Any, Dict, Optional, Tuple
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 
 class TTLCache:
-    def __init__(self, ttl_seconds: int = 60):
+    """Keeps query results in this process for a while.
+
+    Requests for the same missing key wait for one query instead of each running their
+    own. The oldest entries go first when the cache is full.
+    """
+
+    def __init__(self, ttl_seconds: float = 60, max_entries: int = 1_000):
         self.ttl_seconds = ttl_seconds
-        self._cache: Dict[str, Tuple[Any, float]] = {}
+        self.max_entries = max_entries
+        self._entries: OrderedDict[str, tuple[Any, float]] = OrderedDict()
+        self._running: dict[str, asyncio.Future] = {}
+        self._generation = 0
         self.hits = 0
         self.misses = 0
+        self.shared = 0
         self.evictions = 0
 
     def _now(self) -> float:
         return time.monotonic()
 
-    def get(self, key: str) -> Optional[Any]:
-        if key not in self._cache:
-            self.misses += 1
-            return None
-        value, timestamp = self._cache[key]
-        if self._now() - timestamp > self.ttl_seconds:
-            # Expired
-            del self._cache[key]
-            self.evictions += 1
-            self.misses += 1
-            return None
-        self.hits += 1
-        return value
+    async def get_or_run(self, key: str, query: Callable[[], Awaitable[Any]]) -> Any:
+        entry = self._entries.get(key)
+        if entry and self._now() - entry[1] <= self.ttl_seconds:
+            self.hits += 1
+            return entry[0]
+        if key in self._running:
+            self.shared += 1
+            return await asyncio.shield(self._running[key])
+        self.misses += 1
+        # A task of its own: it goes on when the client that started it hangs up.
+        task = asyncio.ensure_future(self._run(key, query, self._generation))
+        self._running[key] = task
+        return await asyncio.shield(task)
 
-    def set(self, key: str, value: Any) -> None:
-        self._cache[key] = (value, self._now())
+    async def _run(self, key: str, query, generation: int) -> Any:
+        try:
+            value = await query()
+            # Data may have changed while the query ran. Then don't keep the answer.
+            if generation == self._generation and self.ttl_seconds > 0:
+                self._entries.pop(key, None)
+                self._entries[key] = (value, self._now())
+                if len(self._entries) > self.max_entries:
+                    self._entries.popitem(last=False)
+                    self.evictions += 1
+            return value
+        finally:
+            if self._running.get(key) is asyncio.current_task():
+                del self._running[key]
 
-    def invalidate(self, prefix: Optional[str] = None) -> int:
-        if prefix is None:
-            count = len(self._cache)
-            self._cache.clear()
-            return count
-        keys_to_delete = [k for k in self._cache.keys() if k.startswith(prefix)]
-        for k in keys_to_delete:
-            del self._cache[k]
-        return len(keys_to_delete)
+    def invalidate(self, prefix: str | None = None) -> int:
+        keys = [k for k in self._entries if prefix is None or k.startswith(prefix)]
+        for key in keys:
+            del self._entries[key]
+        self._generation += 1
+        self._running.clear()
+        return len(keys)
 
-    def stats(self) -> Dict[str, Any]:
-        total_requests = self.hits + self.misses
-        hit_rate = (self.hits / total_requests) if total_requests > 0 else 0.0
+    def stats(self) -> dict[str, Any]:
+        requests = self.hits + self.misses + self.shared
         return {
             "hits": self.hits,
             "misses": self.misses,
-            "hit_rate": round(hit_rate, 4),
-            "size": len(self._cache),
+            "shared": self.shared,
+            "hit_rate": round(self.hits / requests, 4) if requests else 0.0,
+            "size": len(self._entries),
             "evictions": self.evictions,
         }

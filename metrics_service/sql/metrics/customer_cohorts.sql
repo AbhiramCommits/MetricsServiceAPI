@@ -1,31 +1,24 @@
-WITH customer_first_order AS (
-    SELECT 
-        customer_sk,
-        MIN(order_date) as first_order_date,
-        date_trunc('month', MIN(order_date))::date as cohort_month
-    FROM warehouse.fact_orders
-    GROUP BY customer_sk
-),
-customer_orders AS (
-    SELECT DISTINCT
-        fo.customer_sk,
-        cfo.cohort_month,
-        date_trunc('month', fo.order_date)::date as order_month
+-- Of the customers who first ordered in one month, how many ordered in each later month.
+-- Counts customers, not customer versions.
+WITH customer_months AS (
+    SELECT DISTINCT dc.customer_id, date_trunc('month', fo.order_date)::date AS order_month
     FROM warehouse.fact_orders fo
-    JOIN customer_first_order cfo ON fo.customer_sk = cfo.customer_sk
+    JOIN warehouse.dim_customer dc USING (customer_sk)
+    WHERE fo.status <> 'cancelled' AND fo.amount_cents >= 0
 ),
-cohort_sizes AS (
-    SELECT cohort_month, count(DISTINCT customer_sk) as cohort_size
-    FROM customer_first_order
-    GROUP BY cohort_month
+with_cohort AS (
+    SELECT order_month, min(order_month) OVER (PARTITION BY customer_id) AS cohort_month
+    FROM customer_months
+),
+counted AS (
+    SELECT cohort_month, order_month, count(*) AS active_customers
+    FROM with_cohort
+    GROUP BY cohort_month, order_month
 )
-SELECT 
-    cs.cohort_month,
-    co.order_month,
-    cs.cohort_size,
-    count(DISTINCT co.customer_sk) as active_customers,
-    ROUND((count(DISTINCT co.customer_sk)::numeric / cs.cohort_size) * 100, 2) as retention_rate_pct
-FROM customer_orders co
-JOIN cohort_sizes cs ON co.cohort_month = cs.cohort_month
-GROUP BY cs.cohort_month, co.order_month, cs.cohort_size
-ORDER BY cs.cohort_month, co.order_month;
+SELECT cohort_month, order_month,
+       first_value(active_customers) OVER w AS cohort_size,
+       active_customers,
+       round(100.0 * active_customers / first_value(active_customers) OVER w, 2) AS retention_rate_pct
+FROM counted
+WINDOW w AS (PARTITION BY cohort_month ORDER BY order_month)
+ORDER BY cohort_month, order_month;

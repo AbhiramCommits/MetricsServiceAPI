@@ -1,7 +1,6 @@
 import time
 import logging
 from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 
 from metrics_service.db import engine
@@ -29,20 +28,11 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="MetricsServiceAPI",
         description=(
-            "Warehouse metrics service backed by PostgreSQL, an incremental "
-            "CDC-style loader, async FastAPI, and an in-process TTL cache. "
-            "Every response field is documented against the SQL that produces it."
+            "Revenue and customer metrics from a warehouse that follows the shop's "
+            "database through its log."
         ),
         version="1.0.0",
         lifespan=lifespan,
-    )
-
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
     )
 
     @app.middleware("http")

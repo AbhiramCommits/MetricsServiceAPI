@@ -22,7 +22,7 @@ for variable, default in (
 
 from metrics_service.config import settings  # noqa: E402
 from metrics_service.db import AsyncSessionLocal  # noqa: E402
-from metrics_service.etl.capture import SLOT, snapshot  # noqa: E402
+from metrics_service.etl.capture import slot_name, snapshot  # noqa: E402
 from metrics_service.etl.loader import run_all  # noqa: E402
 from scripts.apply_schema import main as apply_schemas  # noqa: E402
 
@@ -72,7 +72,7 @@ async def databases():
     await conn.execute(
         "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots"
         " WHERE slot_name = $1",
-        SLOT,
+        slot_name(),
     )
     await conn.close()
 
